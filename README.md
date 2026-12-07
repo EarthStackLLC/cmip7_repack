@@ -59,7 +59,7 @@ NAME
        cmip7repack - repack CMIP7 datasets
 
 SYNOPSIS
-       cmip7repack [-d size] [-h] [-o] [-V] [-x] [-z n] FILE [FILE ...]
+       cmip7repack [-d size] [-e] [-h] [-o] [-V] [-x] [-z n] FILE [FILE ...]
 
 DESCRIPTION
        For each CMIP7-compliant netCDF-4 FILE, cmip7repack will
@@ -125,6 +125,19 @@ OPTIONS
               file  is already larger than size, or the data in the input file
               only has one chunk, then the data variable will not  be  rechun‐
               ked.
+
+       -e     Choose the data variable chunk shape so that the leading  dimen‐
+              sion size of every FILE is a whole number of
+              chunks. The leading chunk size is a divisor of the greatest
+              common divisor of these sizes: the largest one whose chunk size
+              does not exceed size, if that is within one leading row of size,
+              otherwise the smallest larger one, with a chunk size of at most
+              twice size. Give all of the files of one dataset, in time order,
+              to one cmip7repack command, so that they can be concatenated
+              along the leading dimension without partial chunks. If no such
+              divisor exists, a warning is printed and the default chunk shape
+              is used. A data variable with a different chunk shape is
+              rechunked even if its original chunk size is larger than size.
 
        -h     Display this help and exit.
 
