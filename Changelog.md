@@ -1,3 +1,11 @@
+Version 1.2 (unreleased)
+------------------------
+
+* New option ``-e``: choose a data variable leading chunk size that
+  divides the leading dimension size of every file, so
+  that the files of one dataset can be concatenated along time without
+  partial chunks (<https://github.com/NCAS-CMS/cmip7_repack/issues/16>)
+
 Version 1.1
 -----------
 

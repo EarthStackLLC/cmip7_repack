@@ -26,7 +26,7 @@ release_date="2026-04-24"
 iam_path=$(which "$0")
 iam=$(basename "$iam_path")
 
-usage="USAGE: $iam [-d size] [-h] [-o] [-V] [-x] [-z n] FILE [FILE ...]\nFull man page with -h"
+usage="USAGE: $iam [-d size] [-e] [-h] [-o] [-V] [-x] [-z n] FILE [FILE ...]\nFull man page with -h"
 
 # Defaults
 gzip=4 # -z
@@ -35,6 +35,7 @@ size_MiB=4
 version=false # -V
 overwrite=false # -o
 dry_run=false # -x
+even=false # -e
 
 helpFunction()
 {
@@ -48,7 +49,7 @@ $iam - repack CMIP7 datasets
 
 .SH SYNOPSIS
 
-\fB$iam\fR [-d \fIsize\fR] [-h] [-o] [-V] [-x] [-z \fIn\fR] \fIFILE\fR [\fIFILE\fR ...]
+\fB$iam\fR [-d \fIsize\fR] [-e] [-h] [-o] [-V] [-x] [-z \fIn\fR] \fIFILE\fR [\fIFILE\fR ...]
 
 .SH DESCRIPTION
 
@@ -127,6 +128,22 @@ size in the new file is as large as possible without exceeding
 However, if the original uncompressed chunk size in the input file is
 already larger than \fIsize\fR, or the data in the input file only has
 one chunk, then the data variable will \fBnot\fR be rechunked.
+
+.TP
+.B \-e
+Choose the data variable chunk shape so that the leading dimension
+size of every \fIFILE\fR is a whole number of chunks.
+The leading chunk size is a divisor of the greatest common divisor of
+these leading dimension sizes: the largest one whose chunk size does
+not exceed \fIsize\fR, if that is within one leading row of
+\fIsize\fR, otherwise the smallest larger one, with a chunk size of
+at most twice \fIsize\fR. Give all of the files of one dataset, in
+time order, to one \fB$iam\fR command, so that they all get the same
+chunk shape and can be concatenated along the leading dimension
+without partial chunks. If no such divisor exists, then a warning is
+printed and the default chunk shape is used. With \fB-e\fR, a data
+variable with a different chunk shape is
+rechunked even if its original chunk size is larger than \fIsize\fR.
 
 .TP
 .B \-h
@@ -389,6 +406,81 @@ get_chunk_info()
     fi
 }
 
+get_data_variable()
+{
+    # ----------------------------------------------------------------
+    # Set the global variable "variable" to the data variable named
+    # by the "variable_id" global attribute, or "" if there is none.
+    # ----------------------------------------------------------------
+    variable=$(h5dump --attribute variable_id "$file" 2>/dev/null \
+                 | grep "(0)" -m 1 \
+                 | sed -n 's/.*"\(\w*\)"/\1/p')
+    if [ "$variable" != "" ]; then
+        variable="/$variable"
+    fi
+}
+
+gcd()
+{
+    _a=$1
+    _b=$2
+    while [ "$_b" -ne 0 ]
+    do
+        _t=$((_a % _b))
+        _a=$_b
+        _b=$_t
+    done
+    echo "$_a"
+}
+
+even_leading_chunk()
+{
+    # ----------------------------------------------------------------
+    # Set new_chunk_shape[0] to a divisor of even_length, and set
+    # even_found. Prefer the largest divisor whose chunk size does not
+    # exceed size, as long as it is within one leading row of size
+    # (which passes check_cmip7_packing). Otherwise use the smallest
+    # divisor above that, whose chunk size is at most twice size.
+    #
+    # Local variables start with _, global variables do not.
+    # ----------------------------------------------------------------
+    _row_size=$wordsize
+    n=1
+    while [ $n -lt "$ndim" ]
+    do
+        _row_size=$((_row_size * new_chunk_shape[n]))
+        n=$((n + 1))
+    done
+
+    even_found=false
+    _max=$((size / _row_size))
+    _min=$(( (size + _row_size - 1) / _row_size - 1 ))
+    if [ "$_min" -lt 1 ]; then
+        _min=1
+    fi
+    _c=$_max
+    while [ "$_c" -ge "$_min" ]
+    do
+        if [ "$_c" -gt 0 ] && [ $((even_length % _c)) -eq 0 ]; then
+            new_chunk_shape[0]=$_c
+            even_found=true
+            return
+        fi
+        _c=$((_c - 1))
+    done
+    _c=$((_max + 1))
+    while [ $((_c * _row_size)) -le $((2 * size)) ] && [ "$_c" -le "$even_length" ]
+    do
+        if [ $((even_length % _c)) -eq 0 ]; then
+            new_chunk_shape[0]=$_c
+            even_found=true
+            return
+        fi
+        _c=$((_c + 1))
+    done
+    echo "$iam: WARNING: no leading chunk size of about $size B divides $even_length: using the default chunk shape"
+}
+
 get_wordsize()
 {
     # ----------------------------------------------------------------
@@ -449,7 +541,7 @@ if [ $# -eq 0 ]; then
     exit 2
 fi
 
-while getopts ":d:hoVxz:" opt
+while getopts ":d:ehoVxz:" opt
 do
     case $opt in
       d) size=$OPTARG
@@ -464,6 +556,7 @@ do
              echo -e $"$usage" >&2
              exit 2
          fi ;;
+      e) even=true ;;
       h) helpFunction ;;
       o) overwrite=true ;;
       V) version=true ;;
@@ -506,6 +599,29 @@ fi
 if ! which h5dump > /dev/null; then
     echo "$iam: ERROR: Must install h5dump to use $iam"
     exit 3
+fi
+
+# --------------------------------------------------------------------
+# For -e, find the greatest common divisor of the data variable's
+# leading dimension sizes in all files
+# --------------------------------------------------------------------
+if [ "$even" = true ]; then
+    even_length=0
+    for file in "$@"
+    do
+        get_data_variable
+        if [ "$variable" = "" ]; then
+            continue
+        fi
+
+        get_chunk_info
+        if [ "$missing_variable" = "true" ] || [ "$ndim" -eq 0 ]; then
+            continue
+        fi
+
+        even_length=$(gcd "$even_length" "${data_shape[0]}")
+    done
+    echo "$iam: -e: leading chunk size must divide $even_length"
 fi
 
 # --------------------------------------------------------------------
@@ -623,14 +739,9 @@ do
     # ----------------------------------------------------------------
     data=""
     if [ "$size" != false ]; then
-        # Find the data variable name
-        variable=$(h5dump --attribute variable_id "$file" 2>/dev/null \
-                     | grep "(0)" -m 1 \
-                     | sed -n 's/.*"\(\w*\)"/\1/p')
+        get_data_variable
 
         if [ "$variable" != "" ]; then
-            variable="/$variable"
-
             # Set global variables
             get_chunk_info
 
@@ -651,10 +762,11 @@ do
 	    fi
 
 	    # If the current chunk size is less than the requested
-	    # chunk size, and there is more than one chunk, then look
-	    # for a new data variable chunk shape.
+	    # chunk size (or -e is set), and there is more than one
+	    # chunk, then look for a new data variable chunk shape.
             rechunk="false"
-	    if [ "$original_chunk_size" -lt "$size" ]; then
+	    if [ "$original_chunk_size" -lt "$size" ] \
+		   || { [ "$even" = true ] && [ "$multiple_chunks" = "true" ]; }; then
                 # Iteratively reduce the size of first chunk dimension, so
                 # that the final chunk size is less than or equal to the
                 # given size.
@@ -668,6 +780,11 @@ do
                     n=$((n + 1))
                 done
 
+                even_found=false
+                if [ "$even" = true ]; then
+                    even_leading_chunk
+                fi
+
                 # Find the new chunk size in bytes
                 new_chunk_size=$wordsize
                 for n in "${!new_chunk_shape[@]}"
@@ -675,7 +792,8 @@ do
                     new_chunk_size=$((new_chunk_size * new_chunk_shape[n] ))
                 done
 
-                if [ "$new_chunk_size" -gt "$original_chunk_size" ]; then
+                if [ "$new_chunk_size" -gt "$original_chunk_size" ] \
+                       || { [ "$even_found" = true ] && [ "${new_chunk_shape[0]}" -ne "${chunk_shape[0]}" ]; }; then
                     # Rechunk to the data variable when the new chunk
                     # size is strictly greater than the original
                     # chunks size
